@@ -108,8 +108,8 @@
   ### Quick Start (Clone & Install)
 
   ```bash
-  git clone https://github.com/<YOUR_USERNAME>/<YOUR_REPO>.git
-  cd <YOUR_REPO>
+  git clone https://github.com/ZiadnabiI/drone-detection.git
+  cd drone-detection
   ```
 
   ### Installation (Desktop / GPU)
