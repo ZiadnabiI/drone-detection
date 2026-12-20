@@ -1,0 +1,112 @@
+# Quick desktop/Windows webcam development & testing preset for `single` mode.
+# Default uses your trained drone checkpoint; pass `--target-class 0,1,2` to visualize
+# all 3 classes (AirPlane, Drone, Helicopter) while testing, or `--weights yolo11n.pt --target-class 67`
+# for a quick COCO smoke-test (cell phone).
+#
+# Run:
+#   python -m src.pipeline.runner single --config configs/webcam_dev.yaml --source 0 --display
+
+processing:
+  mode: "full_frame"
+  full_frame_sweep_interval: 0
+  max_rois_per_frame: 6
+
+model:
+  weights: "D:\\drone detection\\runs\\detect\\runs\\train\\drone_yolo114\\weights\\best.pt"
+  # Match training resolution (960px) so small/distant drones retain detail
+  imgsz: 960
+  # Lower raw floor for ByteTrack stage-2 persistence with the 5-epoch checkpoint
+  conf_threshold: 0.12
+  iou_threshold: 0.45
+  device: "auto"
+  half: false
+  # Case-insensitive allow-list. Override via CLI `--target-class 0,1,2` to see all 3 classes.
+  target_classes:
+    - "drone"
+  target_class_ids: []
+  ignored_classes:
+    - "bird"
+  cross_crop_nms_iou: 0.45
+
+motion_roi:
+  method: "mog2"
+  downscale_factor: 0.25
+  blur_kernel: 5
+  min_contour_area: 16.0
+  max_contour_area: 30000.0
+  mog2_history: 200
+  mog2_var_threshold: 25.0
+  mog2_detect_shadows: false
+  absdiff_threshold: 18
+  morph_kernel: 3
+  morph_dilate_iterations: 2
+  crop_size: 320
+  merge_iou_threshold: 0.15
+  merge_padding_px: 24
+  sky_mask:
+    # Disabled for indoor/desk webcam testing
+    enabled: false
+    y_min_frac: 0.0
+    y_max_frac: 1.0
+    polygon: []
+
+tracker:
+  # Tuned for responsive webcam testing (peak F1 of 5-epoch drone model is ~0.36;
+  # relax IoU for small handheld/moving targets and use 3-of-6 confirmation).
+  track_high_thresh: 0.25
+  track_low_thresh: 0.12
+  new_track_thresh: 0.25
+  match_iou_thresh: 0.15
+  low_match_iou_thresh: 0.10
+  max_age_frames: 20
+  window_n: 6
+  confirm_k: 3
+  confirm_conf_threshold: 0.25
+  sticky_confirmation: false
+
+camera:
+  camera_id: "webcam_dev"
+  source: 0
+  # "auto" selects cv2.CAP_DSHOW on Windows for fast integer webcam startup
+  backend: "auto"
+  width: 1280
+  height: 720
+  fps: 30.0
+  fourcc: "MJPG"
+  buffer_size: 1
+  loop_video: false
+  pace_video_to_fps: false
+  reconnect_delay_s: 1.0
+  center_azimuth_deg: 0.0
+  pitch_deg: 0.0
+  hfov_deg: 65.0
+  vfov_deg: null
+  calibration:
+    file: null
+    camera_matrix: null
+    dist_coeffs: null
+
+cameras: []
+
+emitters:
+  stdout: true
+  emit_unconfirmed: false
+  udp:
+    enabled: false
+    host: "127.0.0.1"
+    port: 5005
+  serial:
+    enabled: false
+    port: null
+    baudrate: 115200
+    timeout_s: 0.1
+
+display:
+  enabled: true
+  window_name: "Drone Detection HUD (Webcam Dev)"
+  show_motion_rois: true
+  show_sky_mask: false
+  show_raw_tracks: true
+  show_polar_radar: false
+  # Keep native 1280px width so small boxes and HUD text stay sharp
+  max_panel_width: 1280

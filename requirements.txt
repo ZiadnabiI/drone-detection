@@ -1,0 +1,16 @@
+# Core runtime dependencies (Desktop/GPU and Raspberry Pi 4/5)
+numpy>=1.26.0
+opencv-python>=4.9.0
+PyYAML>=6.0.1
+ultralytics>=8.3.0
+scipy>=1.11.0
+
+# Optional: Serial JSON event emitter (Phase 2 integration)
+pyserial>=3.5
+
+# Optional: NCNN export/runtime for Raspberry Pi ARM CPU
+# Install on Pi or export machine when using scripts/export_ncnn.py or .ncnn weights:
+# ncnn>=1.0.20240410
+
+# Development & testing
+pytest>=8.0.0

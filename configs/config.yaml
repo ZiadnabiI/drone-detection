@@ -1,0 +1,187 @@
+# Production configuration for Drone Object Detection (Raspberry Pi 4/5 & Desktop)
+# Phase 2 deployment target: 3 x 100 deg HFOV cameras at -100, 0, +100 deg azimuth (300 deg coverage)
+
+processing:
+  # Toggle between "motion_gated" (Two-Stage ROI crops) and "full_frame" (benchmark accuracy vs FPS)
+  mode: "motion_gated"
+  # Optional periodic full-frame sweep every N frames while in motion_gated mode (0 disables)
+  full_frame_sweep_interval: 0
+  # Maximum number of motion ROIs forwarded to YOLO per frame
+  max_rois_per_frame: 6
+
+model:
+  # Supports .pt, .onnx, or .ncnn directory / *_ncnn_model path
+  weights: "weights/best.pt"
+  # Inference image size (320 matches motion ROI crop size; use 640-960 for full_frame)
+  imgsz: 320
+  # Raw detector confidence floor (set lower than tracker.confirm_conf_threshold for ByteTrack low-score pass)
+  conf_threshold: 0.15
+  iou_threshold: 0.45
+  # Auto-selects "cuda:0" if available for .pt, otherwise "cpu". Force "cpu" on Raspberry Pi.
+  device: "auto"
+  half: false
+  # Case-insensitive class names (or explicit IDs). Empty target_class_ids uses target_classes by name.
+  target_classes:
+    - "drone"
+  target_class_ids: []
+  # Classes explicitly rejected before confirmation (anti-false-positive guard)
+  ignored_classes:
+    - "bird"
+  # Cross-crop NMS IoU used when remapping overlapping motion ROIs back to full-frame coordinates
+  cross_crop_nms_iou: 0.45
+
+motion_roi:
+  # "mog2" (adaptive background subtractor) or "absdiff" (fast frame differencing for low-CPU Pi)
+  method: "mog2"
+  # Downscale factor applied before grayscale motion detection (0.25 -> 1920x1080 becomes 480x270)
+  downscale_factor: 0.25
+  blur_kernel: 5
+  # Minimum/maximum contour area in downscaled pixel^2 units
+  min_contour_area: 12.0
+  max_contour_area: 25000.0
+  # MOG2 parameters
+  mog2_history: 200
+  mog2_var_threshold: 25.0
+  mog2_detect_shadows: false
+  # absdiff parameters
+  absdiff_threshold: 18
+  morph_kernel: 3
+  morph_dilate_iterations: 2
+  # High-res crop extracted around each moving object for YOLO inference
+  crop_size: 320
+  # Merge motion boxes whose expanded crops overlap above this IoU / pixel margin
+  merge_iou_threshold: 0.15
+  merge_padding_px: 24
+  sky_mask:
+    # Restrict motion detection to the sky region to ignore ground clutter, cars, and low trees
+    enabled: true
+    # Normalized vertical band [0.0 = top, 1.0 = bottom]
+    y_min_frac: 0.0
+    y_max_frac: 0.78
+    # Optional normalized polygon [[x, y], ...]; if non-empty, intersects with the vertical band
+    polygon: []
+
+tracker:
+  # ByteTrack two-stage association thresholds
+  track_high_thresh: 0.35
+  track_low_thresh: 0.15
+  new_track_thresh: 0.35
+  match_iou_thresh: 0.25
+  low_match_iou_thresh: 0.15
+  max_age_frames: 20
+  # Temporal Confirmation Filter: confirm iff >= K detections above confirm_conf_threshold in last N frames
+  window_n: 10
+  confirm_k: 5
+  confirm_conf_threshold: 0.35
+  # Once confirmed, keep confirmed until track expires (false = strictly require K of last N)
+  sticky_confirmation: false
+
+# Single-camera default configuration (used by `single` CLI mode)
+camera:
+  camera_id: "cam_single"
+  source: 0
+  backend: "auto"           # "auto", "dshow", "v4l2", "ffmpeg", "default"
+  width: 1280
+  height: 720
+  fps: 30.0
+  fourcc: "MJPG"            # Forced for USB cameras on Linux/Raspberry Pi
+  buffer_size: 1
+  loop_video: false
+  pace_video_to_fps: false
+  reconnect_delay_s: 1.0
+  center_azimuth_deg: 0.0
+  pitch_deg: 0.0
+  hfov_deg: 100.0
+  vfov_deg: null            # Derived from hfov_deg & aspect ratio if null
+  calibration:
+    # Path to OpenCV calibration YAML/NPZ containing camera_matrix & dist_coeffs (optional)
+    file: null
+    # Or inline 3x3 camera matrix and distortion coefficients (k1, k2, p1, p2, k3)
+    camera_matrix: null
+    dist_coeffs: null
+
+# 3-camera deployment array (used by `multi` CLI mode): 3 x 100 deg HFOV = 300 deg (-150 to +150 deg)
+cameras:
+  - camera_id: "cam_left"
+    source: 0
+    backend: "auto"
+    width: 1280
+    height: 720
+    fps: 30.0
+    fourcc: "MJPG"
+    buffer_size: 1
+    loop_video: false
+    pace_video_to_fps: false
+    reconnect_delay_s: 1.0
+    center_azimuth_deg: -100.0
+    pitch_deg: 10.0
+    hfov_deg: 100.0
+    vfov_deg: null
+    calibration:
+      file: null
+      camera_matrix: null
+      dist_coeffs: null
+
+  - camera_id: "cam_center"
+    source: 1
+    backend: "auto"
+    width: 1280
+    height: 720
+    fps: 30.0
+    fourcc: "MJPG"
+    buffer_size: 1
+    loop_video: false
+    pace_video_to_fps: false
+    reconnect_delay_s: 1.0
+    center_azimuth_deg: 0.0
+    pitch_deg: 10.0
+    hfov_deg: 100.0
+    vfov_deg: null
+    calibration:
+      file: null
+      camera_matrix: null
+      dist_coeffs: null
+
+  - camera_id: "cam_right"
+    source: 2
+    backend: "auto"
+    width: 1280
+    height: 720
+    fps: 30.0
+    fourcc: "MJPG"
+    buffer_size: 1
+    loop_video: false
+    pace_video_to_fps: false
+    reconnect_delay_s: 1.0
+    center_azimuth_deg: 100.0
+    pitch_deg: 10.0
+    hfov_deg: 100.0
+    vfov_deg: null
+    calibration:
+      file: null
+      camera_matrix: null
+      dist_coeffs: null
+
+emitters:
+  # Emit confirmed detection JSON events to stdout
+  stdout: true
+  # Emit unconfirmed/tentative tracks as well (useful only for diagnostics)
+  emit_unconfirmed: false
+  udp:
+    enabled: false
+    host: "127.0.0.1"
+    port: 5005
+  serial:
+    enabled: false
+    port: null              # e.g., "/dev/ttyUSB0" or "COM3"
+    baudrate: 115200
+    timeout_s: 0.1
+
+display:
+  enabled: false
+  window_name: "Drone Detection HUD"
+  show_motion_rois: true
+  show_sky_mask: true
+  show_raw_tracks: true
+  show_polar_radar: true
+  max_panel_width: 640
