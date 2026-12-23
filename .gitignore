@@ -26,7 +26,6 @@ datasets/
 # Training outputs, checkpoints, and exported models
 runs/
 weights/
-models/
 *.pt
 *.pth
 *.onnx
@@ -36,6 +35,15 @@ models/
 *.param
 *.bin
 Ultralytics/
+
+# Track release model artifacts under models/
+!models/
+!models/drone_yolo11n_v1.pt
+!models/drone_yolo11n_v1_ncnn_model/
+!models/drone_yolo11n_v1_ncnn_model/metadata.yaml
+!models/drone_yolo11n_v1_ncnn_model/model.ncnn.bin
+!models/drone_yolo11n_v1_ncnn_model/model.ncnn.param
+!models/drone_yolo11n_v1_ncnn_model/model_ncnn.py
 
 # Mined hard negatives
 data/hard_negatives/

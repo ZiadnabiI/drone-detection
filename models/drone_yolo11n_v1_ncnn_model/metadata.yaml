@@ -1,0 +1,20 @@
+description: Ultralytics YOLO11n model trained on drone-detection-new.v5-new-train.yolov8\data.yaml
+author: Ultralytics
+date: '2026-12-22T21:46:11.168631'
+version: 8.4.7
+license: AGPL-3.0 License (https://ultralytics.com/license)
+docs: https://docs.ultralytics.com
+stride: 32
+task: detect
+batch: 1
+imgsz:
+- 320
+- 320
+names:
+  0: AirPlane
+  1: Drone
+  2: Helicopter
+args:
+  batch: 1
+  half: false
+channels: 3

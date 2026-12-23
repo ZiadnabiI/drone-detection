@@ -62,7 +62,7 @@
   │   ├── config.yaml                  # Production 3-camera drone config (motion_gated, target_classes: [1])
   │   ├── pi4.yaml                     # Raspberry Pi 4 hybrid 1 CSI + 2 USB config (NCNN, headless)
   │   └── webcam_dev.yaml              # Windows/desktop webcam preset (full_frame, 65° HFOV, target_classes: [1])
-  ├── models/                          # Gitignored local model artifacts (copy/export here)
+  ├── models/                          # Tracked release model artifacts (~15.2 MB total)
   │   ├── drone_yolo11n_v1.pt          # Trained 50-epoch YOLO11n checkpoint
   │   └── drone_yolo11n_v1_ncnn_model/ # Exported 320x320 NCNN model for Raspberry Pi ARM CPU
   ├── src/
@@ -300,7 +300,7 @@
 
   ### Step 3 — Test Trained Drone Model (Webcam or Video)
 
-  Current trained handover checkpoint (`drone_yolo115`, 50 epochs @ `960px`, copied locally to `models/drone_yolo11n_v1.pt`; **gitignored**):
+  Current trained handover checkpoint (`drone_yolo115`, 50 epochs @ `960px`, tracked at `models/drone_yolo11n_v1.pt`):
 
   | Class | Precision | Recall | mAP50 |
   | :--- | ---: | ---: | ---: |
