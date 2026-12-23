@@ -11,7 +11,8 @@ processing:
 
 model:
   # Supports .pt, .onnx, or .ncnn directory / *_ncnn_model path
-  weights: "weights/best.pt"
+  weights: "models/drone_yolo11n_v1.pt"
+  backend: "auto"
   # Inference image size (320 matches motion ROI crop size; use 640-960 for full_frame)
   imgsz: 320
   # Raw detector confidence floor (set lower than tracker.confirm_conf_threshold for ByteTrack low-score pass)
@@ -20,13 +21,12 @@ model:
   # Auto-selects "cuda:0" if available for .pt, otherwise "cpu". Force "cpu" on Raspberry Pi.
   device: "auto"
   half: false
-  # Case-insensitive class names (or explicit IDs). Empty target_class_ids uses target_classes by name.
-  target_classes:
-    - "drone"
+  # Trained class map: {0: "AirPlane", 1: "Drone", 2: "Helicopter"}
+  # Strictly track and emit Drone (class ID 1) only; AirPlane (0) and Helicopter (2) are ignored.
+  target_classes: [1]
   target_class_ids: []
-  # Classes explicitly rejected before confirmation (anti-false-positive guard)
-  ignored_classes:
-    - "bird"
+  # No Bird class exists in the current trained dataset (use hard_negative_mine.py for bird FPs)
+  ignored_classes: []
   # Cross-crop NMS IoU used when remapping overlapping motion ROIs back to full-frame coordinates
   cross_crop_nms_iou: 0.45
 

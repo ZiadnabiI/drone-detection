@@ -59,18 +59,22 @@
   ```text
   drone detection/
   ├── configs/
-  │   ├── config.yaml                  # Production 3-camera Pi & drone config (motion_gated)
-  │   └── webcam_dev.yaml              # Windows/desktop webcam preset (full_frame, 65° HFOV)
+  │   ├── config.yaml                  # Production 3-camera drone config (motion_gated, target_classes: [1])
+  │   ├── pi4.yaml                     # Raspberry Pi 4 hybrid 1 CSI + 2 USB config (NCNN, headless)
+  │   └── webcam_dev.yaml              # Windows/desktop webcam preset (full_frame, 65° HFOV, target_classes: [1])
+  ├── models/                          # Gitignored local model artifacts (copy/export here)
+  │   ├── drone_yolo11n_v1.pt          # Trained 50-epoch YOLO11n checkpoint
+  │   └── drone_yolo11n_v1_ncnn_model/ # Exported 320x320 NCNN model for Raspberry Pi ARM CPU
   ├── src/
   │   ├── __init__.py                  # Package version
-  │   ├── config.py                    # Typed dataclasses, YAML loader, CLI override parser
+  │   ├── config.py                    # Typed dataclasses, YAML loader, aliases & CLI override parser
   │   ├── events.py                    # DetectionEvent dataclass + stdout/UDP/Serial emitters
   │   ├── camera/
   │   │   ├── __init__.py
-  │   │   └── stream.py                # Multi-threaded latest-frame CameraStream reader
+  │   │   └── stream.py                # FrameSource (picamera2 + USB MJPG) & threaded CameraStream
   │   ├── detection/
   │   │   ├── __init__.py
-  │   │   ├── detector.py              # Ultralytics YOLO11 wrapper (.pt, .onnx, .ncnn)
+  │   │   ├── detector.py              # YOLO11 wrapper (.pt, .onnx, .ncnn) + class safety validator
   │   │   ├── motion_roi.py            # Two-stage MOG2/absdiff + sky mask -> 320x320 crops
   │   │   └── tracker.py               # Pure-NumPy ByteTrack + K-of-N TemporalConfirmFilter
   │   ├── geometry/
@@ -82,16 +86,14 @@
   │       └── runner.py                # CLI entrypoint: `single` and `multi` modes
   ├── scripts/
   │   ├── train.py                     # Small-object YOLO11 training + metrics_summary.json
-  │   ├── hard_negative_mine.py        # Drone-free video/image FP mining -> empty .txt labels
-  │   └── export_ncnn.py               # .pt -> NCNN export + CPU latency benchmark
+  │   ├── hard_negative_mine.py        # Bird/sky class-1 FP mining -> data/hard_negatives/ empty .txt labels
+  │   └── export_ncnn.py               # .pt -> NCNN export + --verify-dir parity check + CPU benchmark
   ├── tests/
   │   ├── test_angles.py               # 3-cam -150°..+150°, pitch, single-point undistort tests
-  │   ├── test_config_events.py        # YAML presets, --target-class, mock detector, JSON tests
+  │   ├── test_camera_sources.py       # Mocked Picamera2 vs USB MJPG 1280x720@15fps FrameSource tests
+  │   ├── test_config_events.py        # YAML presets, class-1 filtering, warning check, JSON tests
   │   ├── test_confirmation.py         # ByteTrack + K-of-N filter, bird rejection, pruning tests
   │   └── test_motion_roi.py           # Crop clamping, MOG2/absdiff, sky band/polygon mask tests
-  ├── drone-detection-new.v5-new-train.yolov8/   # YOLOv8-format drone dataset (11,998 images)
-  ├── coco json drone detection/                 # Companion COCO-format dataset export
-  ├── tensorflow obj detection drone/            # Companion TF CSV-format dataset export
   ├── pytest.ini                       # Sets testpaths=tests and pythonpath=.
   ├── requirements.txt                 # Core + optional + dev dependencies
   └── README.md                        # This documentation
@@ -128,14 +130,17 @@
   python -c "import torch; print('cuda:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu')"
   ```
 
-  ### Installation (Raspberry Pi 4 / 5)
+  ### Installation (Raspberry Pi 4 / 5 — Bookworm 64-bit)
 
   ```bash
-  python3 -m venv .venv
+  sudo apt update && sudo apt install -y python3-picamera2
+  python3 -m venv --system-site-packages .venv
   source .venv/bin/activate
   pip install -r requirements.txt
   pip install ncnn
   ```
+
+  > **Pi CSI Note:** `--system-site-packages` allows the venv to import system `python3-picamera2` / `libcamera`. On Windows/desktop dev machines, `picamera2` is lazy-imported inside `Picamera2FrameSource.open()`, so it never causes import errors.
 
   > **OpenCV Warning (`--display`):** Never have both `opencv-python` and `opencv-python-headless` installed in the same Python environment — they share the exact same `cv2/` directory, and the headless package disables `cv2.imshow` / `cv2.destroyAllWindows`. On Raspberry Pi Lite (no monitor), run with `--no-display`.
 
@@ -295,85 +300,88 @@
 
   ### Step 3 — Test Trained Drone Model (Webcam or Video)
 
+  Current trained handover checkpoint (`drone_yolo115`, 50 epochs @ `960px`, copied locally to `models/drone_yolo11n_v1.pt`; **gitignored**):
+
+  | Class | Precision | Recall | mAP50 |
+  | :--- | ---: | ---: | ---: |
+  | `AirPlane` (`0` — ignored) | `0.974` | `0.985` | `0.994` |
+  | **`Drone` (`1` — active target)** | **`0.899`** | **`0.873`** | **`0.935`** |
+  | `Helicopter` (`2` — ignored) | `0.957` | `1.000` | `0.994` |
+  | **All classes (`mAP50-95: 0.699`)** | **`0.943`** | **`0.953`** | **`0.974`** |
+
+  > **Class Safety Check:** `DroneDetector` validates `model.names` on startup and logs a warning if any configured `target_classes` ID does not contain `"drone"` (unless `--target-class` is passed explicitly on the CLI for proxy testing). All 3 configs set `target_classes: [1]`, strictly filtering out `AirPlane (0)` and `Helicopter (2)`.
+
   ```powershell
-  # Live webcam test with your trained drone weights (matches tuned webcam_dev.yaml defaults)
-  python -m src.pipeline.runner single `
-    --config configs/webcam_dev.yaml `
-    --source 0 `
-    --weights runs/detect/runs/train/drone_yolo114/weights/best.pt `
-    --target-class drone `
-    --display
+  # 1. Live webcam smoke-test (uses target_classes: [1] = Drone)
+  python -m src.pipeline.runner single --config configs/webcam_dev.yaml --weights models/drone_yolo11n_v1.pt --source 0 --display
 
-  # Debug view: visualize all 3 classes (AirPlane, Drone, Helicopter)
-  python -m src.pipeline.runner single `
-    --config configs/webcam_dev.yaml `
-    --source 0 `
-    --target-class 0,1,2 `
-    --display
+  # Optional debug view: visualize all 3 classes (AirPlane, Drone, Helicopter)
+  python -m src.pipeline.runner single --config configs/webcam_dev.yaml --weights models/drone_yolo11n_v1.pt --source 0 --target-class 0,1,2 --display
 
-  # Offline video test — Motion-Gated ROI mode (320x320 crops)
-  python -m src.pipeline.runner single `
-    --config configs/config.yaml `
-    --source path/to/drone_test.mp4 `
-    --weights runs/train/drone_yolo11/weights/best.pt `
-    --mode motion_gated `
-    --display
+  # 2. Offline drone video — Motion-Gated ROI mode (320x320 crops)
+  python -m src.pipeline.runner single --config configs/config.yaml --weights models/drone_yolo11n_v1.pt --source path/to/drone_video.mp4 --mode motion_gated --display
 
-  # Benchmark Full-Frame accuracy vs FPS on the exact same video
-  python -m src.pipeline.runner single `
-    --config configs/config.yaml `
-    --source path/to/drone_test.mp4 `
-    --weights runs/train/drone_yolo11/weights/best.pt `
-    --mode full_frame `
-    --imgsz 960 `
-    --display
+  # 3. Offline drone video — Full-Frame 960px benchmark
+  python -m src.pipeline.runner single --config configs/config.yaml --weights models/drone_yolo11n_v1.pt --source path/to/drone_video.mp4 --mode full_frame --imgsz 960 --display
+
+  # 4. Offline bird video (verify birds do not confirm as class-1 Drone)
+  python -m src.pipeline.runner single --config configs/config.yaml --weights models/drone_yolo11n_v1.pt --source path/to/bird_video.mp4 --mode motion_gated --display
   ```
 
-  ### Step 4 — Hard Negative Mining (Eliminate False Positives)
-  Run your trained model over **drone-free** sky, cloud, tree, and bird videos or image directories. Any detection above `--conf` is saved under `images/` paired with an **empty `.txt` YOLO label file** under `labels/` plus `manifest.json`:
+  ### Step 4 — Hard Negative Mining (Bird / Sky / Tree False Positives)
+  Because the current dataset has **no `Bird` class**, `scripts/hard_negative_mine.py` defaults to `--target-class 1` (`Drone`), `--conf 0.30`, and `--output-dir data/hard_negatives`. Any false-positive detection on drone-free bird/sky/tree footage is saved under `data/hard_negatives/images/` paired with an **empty `.txt` YOLO label file** under `data/hard_negatives/labels/` plus `manifest.json`, logging total frames scanned vs. false positives captured:
 
   ```powershell
   python scripts/hard_negative_mine.py `
-    --weights runs/train/drone_yolo11/weights/best.pt `
-    --sources path/to/drone_free_sky.mp4 path/to/bird_videos_or_images/ `
-    --output-dir datasets/hard_negatives `
+    --weights models/drone_yolo11n_v1.pt `
+    --sources path/to/bird_video.mp4 `
+    --output-dir data/hard_negatives `
     --mode full_frame `
     --imgsz 960 `
-    --conf 0.25 `
-    --min-frame-gap 15 `
-    --max-saves 500
+    --conf 0.30 `
+    --target-class 1 `
+    --min-frame-gap 15
   ```
 
-  Merge `datasets/hard_negatives/images/` and `labels/` into your dataset's `train/` folder and fine-tune from `best.pt`:
+  Merge `data/hard_negatives/images/` and `labels/` into your dataset's `train/` folder and fine-tune from `models/drone_yolo11n_v1.pt`:
 
   ```powershell
   python scripts/train.py `
     --data drone-detection-new.v5-new-train.yolov8/data.yaml `
-    --model runs/train/drone_yolo11/weights/best.pt `
+    --model models/drone_yolo11n_v1.pt `
     --imgsz 960 --epochs 20 --batch 4 --device 0 --workers 0 `
     --name drone_yolo11_finetuned
   ```
 
-  ### Step 5 — Export `.pt` Weights to NCNN for Raspberry Pi
+  ### Step 5 — Export `.pt` Weights to NCNN & Parity Check (Raspberry Pi)
 
   ```powershell
-  pip install ncnn
+  pip install ncnn pnnx
   python scripts/export_ncnn.py `
-    --weights runs/train/drone_yolo11/weights/best.pt `
+    --weights models/drone_yolo11n_v1.pt `
+    --output models/drone_yolo11n_v1_ncnn_model `
     --imgsz 320 `
-    --half `
-    --benchmark
+    --verify-dir "drone-detection-new.v5-new-train.yolov8/valid/images" `
+    --verify-count 10
   ```
 
-  Produces `runs/train/drone_yolo11/weights/best_ncnn_model/`. Match `--imgsz` to the runtime mode (`320` for `motion_gated` crops; `640` if running `full_frame` on Pi). Note: `--int8` requires `--data` for calibration.
+  **Verified export & parity results (`models/drone_yolo11n_v1_ncnn_model`, `10.0 MB`, `1.612 GFLOPs`):**
+  - 10/10 validation `V_DRONE_*` images matched identically (`PT class-1 total = 10`, `NCNN class-1 total = 10` at `imgsz=320`, `conf=0.25`, CPU).
+  - Average CPU latency: `.pt = 167.7 ms` vs. `NCNN = 42.4 ms` (`3.95x` speedup; steady-state after warmup: `~42–59 ms` `.pt` vs. `~25–36 ms` `NCNN`).
+  - Match `--imgsz` to the runtime mode (`320` for `motion_gated` crops; `640` if running `full_frame` on Pi). Note: `--int8` requires `--data` for calibration.
 
   ### Step 6 — Run 3-Camera Mode (`multi`: `-100°`, `0°`, `+100°`)
 
   ```bash
-  # Raspberry Pi / 3 USB cameras + UDP output (headless or with --display)
+  # Raspberry Pi 4 hybrid deployment (1 CSI picamera2 + 2 USB MJPG, headless NCNN)
+  python -m src.pipeline.runner multi \
+    --config configs/pi4.yaml \
+    --udp-host 127.0.0.1 --udp-port 5005
+
+  # Desktop / generic 3-camera config
   python -m src.pipeline.runner multi \
     --config configs/config.yaml \
-    --weights runs/train/drone_yolo11/weights/best_ncnn_model \
+    --weights models/drone_yolo11n_v1_ncnn_model \
     --mode motion_gated \
     --udp-host 127.0.0.1 --udp-port 5005 \
     --no-display
@@ -381,14 +389,13 @@
   # Offline testing with 3 synchronized test videos + HUD + polar radar
   python -m src.pipeline.runner multi \
     --config configs/config.yaml \
-    --weights runs/train/drone_yolo11/weights/best.pt \
+    --weights models/drone_yolo11n_v1.pt \
     --sources left.mp4 center.mp4 right.mp4 \
     --display
 
   # Optional Serial output (e.g., /dev/ttyUSB0 on Pi or COM3 on Windows)
   python -m src.pipeline.runner multi \
-    --config configs/config.yaml \
-    --weights runs/train/drone_yolo11/weights/best_ncnn_model \
+    --config configs/pi4.yaml \
     --serial-port /dev/ttyUSB0 --serial-baud 115200
   ```
 
@@ -396,27 +403,27 @@
 
   ## 8. Configuration Reference
 
-  Key fields across [`configs/config.yaml`](configs/config.yaml) and [`configs/webcam_dev.yaml`](configs/webcam_dev.yaml):
+  Key fields across [`configs/config.yaml`](configs/config.yaml), [`configs/pi4.yaml`](configs/pi4.yaml), and [`configs/webcam_dev.yaml`](configs/webcam_dev.yaml):
 
-  | Section / Key | `config.yaml` (Prod / Pi) | `webcam_dev.yaml` (Dev) | Purpose |
-  | :--- | :--- | :--- | :--- |
-  | `processing.mode` | `"motion_gated"` | `"full_frame"` | Toggle ROI cropping vs. full-frame inference |
-  | `processing.full_frame_sweep_interval` | `0` | `0` | Optional periodic full-frame sweep every N frames (0 = off) |
-  | `processing.max_rois_per_frame` | `6` | `6` | Cap on motion ROI crops sent to YOLO per frame |
-  | `model.weights` | `"weights/best.pt"` | local `best.pt` path (override with `--weights`) | `.pt`, `.onnx`, or `*_ncnn_model` path |
-  | `model.imgsz` | `320` | `960` | Inference size (matches `crop_size` in ROI mode / training res in dev) |
-  | `model.conf_threshold` | `0.15` | `0.12` | Raw floor (kept low for ByteTrack stage-2 matching) |
-  | `model.target_classes` | `["drone"]` | `["drone"]` | Case-insensitive allow-list (overridden by `--target-class`) |
-  | `model.ignored_classes` | `["bird"]` | `["bird"]` | Explicitly rejected before tracking |
-  | `motion_roi.method` | `"mog2"` | `"mog2"` | `"mog2"` (adaptive) or `"absdiff"` (fastest on Pi) |
-  | `motion_roi.downscale_factor` | `0.25` | `0.25` | Downscale before grayscale motion analysis |
-  | `motion_roi.crop_size` | `320` | `320` | High-res square crop extracted per motion region |
-  | `motion_roi.sky_mask.enabled` | `true` (`0.0..0.78`) | `false` (`0.0..1.0`) | Suppresses ground clutter below horizon |
-  | `tracker.window_n` / `confirm_k` | `10` / `5` | `6` / `3` | Must hit `>= K` of last `N` frames to confirm |
-  | `tracker.confirm_conf_threshold` | `0.35` | `0.25` | Min confidence for a hit to count toward `K` |
-  | `camera.hfov_deg` / `center_azimuth_deg` | `100.0` / `0.0` | `65.0` / `0.0` | Pinhole fallback FOV & mounting angle |
-  | `cameras[0..2]` | `-100°`, `0°`, `+100°` | `[]` | 3-camera `300°` array (`pitch_deg: 10.0`, `hfov_deg: 100.0`) |
-  | `emitters.stdout` | `true` | `true` | Emit JSON Lines to `stdout` (`stderr` holds logs) |
+  | Section / Key | `config.yaml` (Prod) | `pi4.yaml` (Pi 4 Hybrid) | `webcam_dev.yaml` (Dev) | Purpose |
+  | :--- | :--- | :--- | :--- | :--- |
+  | `processing.mode` | `"motion_gated"` | `"motion_gated"` | `"full_frame"` | Toggle ROI cropping vs. full-frame inference |
+  | `processing.max_rois_per_frame` / `max_rois_per_cycle` | `6` | `2` | `6` | Cap on motion ROI crops sent to YOLO |
+  | `model.backend` | `"auto"` | `"ncnn"` | `"auto"` | Explicit or auto-detected backend |
+  | `model.weights` | `"models/drone_yolo11n_v1.pt"` | `"models/drone_yolo11n_v1_ncnn_model"` | `"models/drone_yolo11n_v1.pt"` | `.pt`, `.onnx`, or `*_ncnn_model` path |
+  | `model.imgsz` | `320` | `320` | `960` | Inference size |
+  | `model.threads` | `null` | `4` | `null` | CPU inference thread cap |
+  | `model.conf_threshold` | `0.15` | `0.18` | `0.20` | Raw floor (ByteTrack stage-2 matching) |
+  | `model.target_classes` | `[1]` | `[1]` | `[1]` | Strictly track class `1` (`Drone`) only |
+  | `motion_roi.method` | `"mog2"` | `"absdiff"` | `"mog2"` | `"mog2"` (adaptive) or `"absdiff"` (fastest on Pi) |
+  | `motion_roi.crop_size` | `320` | `320` | `320` | High-res square crop extracted per motion region |
+  | `motion_roi.sky_mask.enabled` | `true` (`0.0..0.78`) | `true` (`0.0..0.78`) | `false` (`0.0..1.0`) | Suppresses ground clutter below horizon |
+  | `tracker.confirm_k` / `window_n` (aliases: `confirm_hits` / `confirm_window`) | `5` / `10` | `4` / `6` | `3` / `6` | Must hit `>= K` of last `N` frames to confirm |
+  | `tracker.confirm_conf_threshold` | `0.35` | `0.30` | `0.25` | Min confidence for a hit to count toward `K` |
+  | `cameras[0..2].source_type` | `"auto"` (×3) | `"usb"`, `"picamera2"`, `"usb"` | `[]` | Pi 4 hybrid: 1 CSI + 2 USB (`MJPG` `1280×720@15fps`) |
+  | `cameras[0..2].center_azimuth_deg` | `-100°`, `0°`, `+100°` | `-100°`, `0°`, `+100°` | `[]` | 3-camera `300°` array (`hfov_deg: 100.0`) |
+  | `display` / `display.enabled` | `false` | `false` | `true` | Optional HUD overlay window |
+  | `emitters.stdout` | `true` | `true` | `true` | Emit JSON Lines to `stdout` (`stderr` holds logs) |
 
   ---
 
@@ -454,14 +461,15 @@
   python -m pytest -v
   ```
 
-  ### Latest Verified Results (`19 passed`)
+  ### Latest Verified Results (`24 passed`)
 
   | Test File | Coverage |
   | :--- | :--- |
   | [`tests/test_confirmation.py`](tests/test_confirmation.py) | Single-frame noise rejection, exact K-of-N sliding window drop, low-conf track persistence without confirming, case-insensitive `bird` rejection, sticky mode & history pruning, multi-track isolation & expiry |
   | [`tests/test_motion_roi.py`](tests/test_motion_roi.py) | `build_clamped_crop` on center/all 4 borders/tiny frames, `absdiff` detection, sky band suppression, sky polygon masking, `MOG2` detection & `max_rois` cap |
   | [`tests/test_angles.py`](tests/test_angles.py) | 3-camera `-150°` to `+150°` coverage & seamless `-50°`/`+50°` edges, `60°` blind spot check, elevation sign & pitch rotation, **monkeypatch proof that `cv2.undistort`/`cv2.remap` are never called** and `cv2.undistortPoints` receives `(1, 1, 2)` only, `65°` webcam preset & wrap-around normalization |
-  | [`tests/test_config_events.py`](tests/test_config_events.py) | `config.yaml` & `webcam_dev.yaml` loading, `--target-class` parsing, `CAP_DSHOW`/`CAP_V4L2` backend resolution, `.pt`/`.onnx`/`.ncnn` backend detection, mocked crop remapping/case-insensitive filtering/NMS, JSON event serialization |
+  | [`tests/test_config_events.py`](tests/test_config_events.py) | `config.yaml`, `pi4.yaml`, & `webcam_dev.yaml` loading, `target_classes: [1]` filtering (`AirPlane (0)` / `Helicopter (2)` rejected, `Drone (1)` confirms at `4/6`), startup non-drone warning & CLI override suppression, backend detection, crop remapping/NMS, JSON event serialization |
+  | [`tests/test_camera_sources.py`](tests/test_camera_sources.py) | `create_frame_source()` routing, mocked `Picamera2` (`format="RGB888"` BGR output, `15.0 FPS`), mocked `usb` `cv2.VideoCapture` (`MJPG`, `1280×720@15fps`, `buffer=1`), and injected `CameraStream` source |
 
   Additional checks verified:
   - `--help` exits `0` with no warnings on `python -m src.pipeline.runner` (`single` & `multi`), `scripts/train.py`, `scripts/hard_negative_mine.py`, and `scripts/export_ncnn.py`.
@@ -489,6 +497,9 @@
   5. **`OSError: [WinError 1455] The paging file is too small ... cufft64_11.dll` during Windows training:**
     - *Cause:* Windows PyTorch `DataLoader` uses `multiprocessing.spawn`, duplicating full CUDA DLL commit charge across every worker — and Ultralytics' `DetectionTrainer.get_dataloader` **doubles** `workers` for validation (`4 × 2 = 8` spawned CUDA processes!). Furthermore, post-training `eval_model.val()` defaulted back to `8` workers.
     - *Fix:* Updated `scripts/train.py` to default `--workers` to `0` on Windows (`4` on Linux) **and** pass `workers=args.workers` into final `eval_model.val(...)`.
+  6. **Ultralytics `pnnx` AutoUpdate failing during NCNN export on Windows:**
+    - *Cause:* Ultralytics called `uv pip install` against read-only system `C:\Python313\python.exe`.
+    - *Fix:* Pre-install both packages into user site-packages via `python -m pip install ncnn pnnx` before running `scripts/export_ncnn.py`.
 
   ---
 

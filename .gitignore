@@ -26,6 +26,7 @@ datasets/
 # Training outputs, checkpoints, and exported models
 runs/
 weights/
+models/
 *.pt
 *.pth
 *.onnx
@@ -35,6 +36,9 @@ weights/
 *.param
 *.bin
 Ultralytics/
+
+# Mined hard negatives
+data/hard_negatives/
 
 # Large scratch notebook with embedded outputs (35+ MB)
 drone-yolov8-train-and-predict.ipynb

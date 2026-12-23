@@ -152,6 +152,7 @@ def run_pipeline(
     command: str,
     max_frames: int | None = None,
     save_video: str | None = None,
+    allow_non_drone_target: bool = False,
 ) -> int:
     """Execute the single- or multi-camera detection pipeline until EOF, quit, or SIGINT."""
     if command == "single":
@@ -163,7 +164,10 @@ def run_pipeline(
     else:
         raise ValueError(f"Unknown pipeline command: {command!r}")
 
-    detector = DroneDetector(config.model)
+    detector = DroneDetector(
+        config.model,
+        allow_non_drone_target=allow_non_drone_target,
+    )
     detector.load()
 
     emitter = build_emitter(config.emitters)
@@ -529,6 +533,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         command=args.command,
         max_frames=args.max_frames,
         save_video=args.save_video,
+        allow_non_drone_target=args.target_class is not None,
     )
 
 

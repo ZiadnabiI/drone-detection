@@ -11,10 +11,14 @@ import yaml
 ProcessingMode = Literal["motion_gated", "full_frame"]
 MotionMethod = Literal["mog2", "absdiff"]
 CameraBackend = Literal["auto", "dshow", "v4l2", "ffmpeg", "default"]
+CameraSourceType = Literal["auto", "usb", "picamera2", "file", "rtsp"]
+ModelBackendSetting = Literal["auto", "pt", "onnx", "ncnn"]
 
 VALID_PROCESSING_MODES: tuple[str, ...] = ("motion_gated", "full_frame")
 VALID_MOTION_METHODS: tuple[str, ...] = ("mog2", "absdiff")
 VALID_CAMERA_BACKENDS: tuple[str, ...] = ("auto", "dshow", "v4l2", "ffmpeg", "default")
+VALID_CAMERA_SOURCE_TYPES: tuple[str, ...] = ("auto", "usb", "picamera2", "file", "rtsp")
+VALID_MODEL_BACKENDS: tuple[str, ...] = ("auto", "pt", "onnx", "ncnn")
 
 
 @dataclass(slots=True)
@@ -36,22 +40,57 @@ class ProcessingConfig:
             raise ValueError("processing.max_rois_per_frame must be >= 1")
 
 
+def _split_target_classes(
+    raw_classes: list[int | str],
+    raw_class_ids: list[int],
+) -> tuple[list[int], list[str]]:
+    """Normalize mixed int/str target_classes entries into (class_ids, class_names)."""
+    ids: list[int] = [int(cid) for cid in raw_class_ids]
+    names: list[str] = []
+    for item in raw_classes:
+        if isinstance(item, bool):
+            raise ValueError(f"Invalid target class entry: {item!r}")
+        if isinstance(item, int):
+            if item < 0:
+                raise ValueError(f"Target class ID must be non-negative, got {item}")
+            if item not in ids:
+                ids.append(item)
+        else:
+            cleaned = str(item).strip().lower()
+            if not cleaned:
+                continue
+            if cleaned.isdigit():
+                cid = int(cleaned)
+                if cid not in ids:
+                    ids.append(cid)
+            else:
+                names.append(cleaned)
+    return ids, names
+
+
 @dataclass(slots=True)
 class ModelConfig:
     """YOLO11 detector settings supporting .pt, .onnx, and .ncnn backends."""
 
-    weights: str = "weights/best.pt"
+    weights: str = "models/drone_yolo11n_v1.pt"
+    backend: ModelBackendSetting = "auto"
     imgsz: int = 320
     conf_threshold: float = 0.15
     iou_threshold: float = 0.45
     device: str = "auto"
     half: bool = False
-    target_classes: list[str] = field(default_factory=lambda: ["drone"])
+    threads: int | None = None
+    target_classes: list[int | str] = field(default_factory=lambda: [1])
     target_class_ids: list[int] = field(default_factory=list)
-    ignored_classes: list[str] = field(default_factory=lambda: ["bird"])
+    ignored_classes: list[str] = field(default_factory=list)
     cross_crop_nms_iou: float = 0.45
 
     def __post_init__(self) -> None:
+        self.backend = str(self.backend).strip().lower()  # type: ignore[assignment]
+        if self.backend not in VALID_MODEL_BACKENDS:
+            raise ValueError(
+                f"model.backend must be one of {VALID_MODEL_BACKENDS}, got {self.backend!r}"
+            )
         if self.imgsz < 32:
             raise ValueError(f"model.imgsz must be >= 32, got {self.imgsz}")
         if not (0.0 < self.conf_threshold <= 1.0):
@@ -66,6 +105,12 @@ class ModelConfig:
             raise ValueError(
                 f"model.cross_crop_nms_iou must be in (0, 1], got {self.cross_crop_nms_iou}"
             )
+        if self.threads is not None and self.threads < 1:
+            raise ValueError(f"model.threads must be >= 1, got {self.threads}")
+
+        ids, names = _split_target_classes(self.target_classes, self.target_class_ids)
+        self.target_class_ids = ids
+        self.target_classes = list(names)
 
 
 @dataclass(slots=True)
@@ -188,6 +233,7 @@ class CameraConfig:
 
     camera_id: str = "cam_0"
     source: int | str = 0
+    source_type: CameraSourceType = "auto"
     backend: CameraBackend = "auto"
     width: int = 1280
     height: int = 720
@@ -204,6 +250,12 @@ class CameraConfig:
     calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
 
     def __post_init__(self) -> None:
+        self.source_type = str(self.source_type).strip().lower()  # type: ignore[assignment]
+        if self.source_type not in VALID_CAMERA_SOURCE_TYPES:
+            raise ValueError(
+                f"camera.source_type must be one of {VALID_CAMERA_SOURCE_TYPES}, "
+                f"got {self.source_type!r}"
+            )
         if self.backend not in VALID_CAMERA_BACKENDS:
             raise ValueError(
                 f"camera.backend must be one of {VALID_CAMERA_BACKENDS}, got {self.backend!r}"
@@ -302,6 +354,7 @@ def _parse_camera(raw: dict[str, Any] | None) -> CameraConfig:
     return CameraConfig(
         camera_id=str(data.get("camera_id", "cam_0")),
         source=source,
+        source_type=str(data.get("source_type", "auto")).lower(),  # type: ignore[arg-type]
         backend=str(data.get("backend", "auto")).lower(),  # type: ignore[arg-type]
         width=int(data.get("width", 1280)),
         height=int(data.get("height", 720)),
@@ -365,21 +418,27 @@ def load_config(path: str | Path) -> AppConfig:
         raw: dict[str, Any] = yaml.safe_load(fh) or {}
 
     proc_raw = raw.get("processing") or {}
+    max_rois_val = proc_raw.get("max_rois_per_frame", proc_raw.get("max_rois_per_cycle", 6))
     processing = ProcessingConfig(
         mode=str(proc_raw.get("mode", "motion_gated")).lower(),  # type: ignore[arg-type]
         full_frame_sweep_interval=int(proc_raw.get("full_frame_sweep_interval", 0)),
-        max_rois_per_frame=int(proc_raw.get("max_rois_per_frame", 6)),
+        max_rois_per_frame=int(max_rois_val),
     )
 
     model_raw = raw.get("model") or {}
+    raw_threads = model_raw.get("threads")
+    raw_target_classes = model_raw.get("target_classes")
+    target_classes_list = list(raw_target_classes) if raw_target_classes is not None else []
     model = ModelConfig(
-        weights=str(model_raw.get("weights", "weights/best.pt")),
+        weights=str(model_raw.get("weights", "models/drone_yolo11n_v1.pt")),
+        backend=str(model_raw.get("backend", "auto")).lower(),  # type: ignore[arg-type]
         imgsz=int(model_raw.get("imgsz", 320)),
         conf_threshold=float(model_raw.get("conf_threshold", 0.15)),
         iou_threshold=float(model_raw.get("iou_threshold", 0.45)),
         device=str(model_raw.get("device", "auto")),
         half=bool(model_raw.get("half", False)),
-        target_classes=[str(c).lower() for c in (model_raw.get("target_classes") or [])],
+        threads=int(raw_threads) if raw_threads is not None else None,
+        target_classes=target_classes_list,
         target_class_ids=[int(c) for c in (model_raw.get("target_class_ids") or [])],
         ignored_classes=[str(c).lower() for c in (model_raw.get("ignored_classes") or [])],
         cross_crop_nms_iou=float(model_raw.get("cross_crop_nms_iou", 0.45)),
@@ -405,6 +464,8 @@ def load_config(path: str | Path) -> AppConfig:
     )
 
     trk_raw = raw.get("tracker") or {}
+    window_n_val = trk_raw.get("window_n", trk_raw.get("confirm_window", 10))
+    confirm_k_val = trk_raw.get("confirm_k", trk_raw.get("confirm_hits", 5))
     tracker = TrackerConfig(
         track_high_thresh=float(trk_raw.get("track_high_thresh", 0.35)),
         track_low_thresh=float(trk_raw.get("track_low_thresh", 0.15)),
@@ -412,8 +473,8 @@ def load_config(path: str | Path) -> AppConfig:
         match_iou_thresh=float(trk_raw.get("match_iou_thresh", 0.25)),
         low_match_iou_thresh=float(trk_raw.get("low_match_iou_thresh", 0.15)),
         max_age_frames=int(trk_raw.get("max_age_frames", 20)),
-        window_n=int(trk_raw.get("window_n", 10)),
-        confirm_k=int(trk_raw.get("confirm_k", 5)),
+        window_n=int(window_n_val),
+        confirm_k=int(confirm_k_val),
         confirm_conf_threshold=float(trk_raw.get("confirm_conf_threshold", 0.35)),
         sticky_confirmation=bool(trk_raw.get("sticky_confirmation", False)),
     )
@@ -440,16 +501,20 @@ def load_config(path: str | Path) -> AppConfig:
         ),
     )
 
-    disp_raw = raw.get("display") or {}
-    display = DisplayConfig(
-        enabled=bool(disp_raw.get("enabled", False)),
-        window_name=str(disp_raw.get("window_name", "Drone Detection HUD")),
-        show_motion_rois=bool(disp_raw.get("show_motion_rois", True)),
-        show_sky_mask=bool(disp_raw.get("show_sky_mask", True)),
-        show_raw_tracks=bool(disp_raw.get("show_raw_tracks", True)),
-        show_polar_radar=bool(disp_raw.get("show_polar_radar", True)),
-        max_panel_width=int(disp_raw.get("max_panel_width", 640)),
-    )
+    disp_raw = raw.get("display")
+    if isinstance(disp_raw, bool):
+        display = DisplayConfig(enabled=disp_raw)
+    else:
+        disp_dict = disp_raw or {}
+        display = DisplayConfig(
+            enabled=bool(disp_dict.get("enabled", False)),
+            window_name=str(disp_dict.get("window_name", "Drone Detection HUD")),
+            show_motion_rois=bool(disp_dict.get("show_motion_rois", True)),
+            show_sky_mask=bool(disp_dict.get("show_sky_mask", True)),
+            show_raw_tracks=bool(disp_dict.get("show_raw_tracks", True)),
+            show_polar_radar=bool(disp_dict.get("show_polar_radar", True)),
+            max_panel_width=int(disp_dict.get("max_panel_width", 640)),
+        )
 
     return AppConfig(
         processing=processing,

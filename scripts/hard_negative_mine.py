@@ -38,7 +38,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--weights",
         type=str,
-        required=True,
+        default="models/drone_yolo11n_v1.pt",
         help="Path to trained weights (.pt, .onnx, or .ncnn directory).",
     )
     parser.add_argument(
@@ -50,7 +50,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir",
         type=str,
-        default="datasets/hard_negatives",
+        default="data/hard_negatives",
         help="Output dataset directory (creates images/, labels/, and manifest.json).",
     )
     parser.add_argument(
@@ -74,15 +74,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--conf",
         type=float,
-        default=0.25,
-        help="Confidence threshold above which a detection counts as a false positive.",
+        default=0.30,
+        help="Confidence threshold above which a Drone (class 1) detection counts as a false positive.",
     )
     parser.add_argument(
         "--target-class",
         dest="target_class",
         type=str,
-        default="drone",
-        help="Class ID/name to treat as drone FP (use 'all' to save any detection).",
+        default="1",
+        help="Class ID/name to mine as false positives (default '1' = Drone; 'all' for any class).",
     )
     parser.add_argument(
         "--frame-stride",
@@ -171,7 +171,10 @@ def _build_detector(args: argparse.Namespace, roi_cfg: MotionROIConfig) -> tuple
         target_class_ids=target_ids,
         ignored_classes=[],
     )
-    detector = DroneDetector(model_cfg)
+    detector = DroneDetector(
+        model_cfg,
+        allow_non_drone_target=(args.target_class.strip().lower() == "all"),
+    )
     detector.load()
     roi_gen = MotionROIGenerator(roi_cfg) if args.mode == "motion_gated" else None
     return detector, roi_gen
@@ -295,21 +298,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             cap.release()
 
     manifest_path = output_dir / "manifest.json"
+    fp_rate = (len(manifest) / total_inspected * 100.0) if total_inspected > 0 else 0.0
     report = {
         "weights": args.weights,
         "mode": args.mode,
         "imgsz": args.imgsz,
         "conf": args.conf,
         "target_class": args.target_class,
-        "total_inspected": total_inspected,
-        "total_saved": len(manifest),
+        "total_frames_scanned": total_inspected,
+        "total_false_positives_captured": len(manifest),
+        "capture_rate_pct": round(fp_rate, 2),
+        "images_dir": str(images_dir),
+        "labels_dir": str(labels_dir),
         "samples": manifest,
     }
     manifest_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     logger.info(
-        "Hard negative mining complete: inspected=%d saved_fp_frames=%d manifest=%s",
+        "Hard negative mining summary | total_frames_scanned=%d | "
+        "false_positives_captured=%d (%.2f%%) | images=%s | labels=%s | manifest=%s",
         total_inspected,
         len(manifest),
+        fp_rate,
+        images_dir,
+        labels_dir,
         manifest_path,
     )
     return 0

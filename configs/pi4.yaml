@@ -1,0 +1,165 @@
+# Raspberry Pi 4 (Bookworm 64-bit) Hybrid 3-Camera Deployment Configuration
+# Camera layout: 1 x CSI ribbon camera (picamera2, center 0 deg) + 2 x USB cameras (MJPG, -100 / +100 deg)
+# Coverage: 3 x 100 deg HFOV = 300 deg total (-150 to +150 deg), 60 deg rear blind spot.
+
+processing:
+  mode: "motion_gated"
+  full_frame_sweep_interval: 0
+  # Cap ROIs per inference cycle to keep Pi 4 ARM CPU latency bounded
+  max_rois_per_cycle: 2
+
+model:
+  backend: "ncnn"
+  weights: "models/drone_yolo11n_v1_ncnn_model"
+  imgsz: 320
+  threads: 4
+  conf_threshold: 0.18
+  iou_threshold: 0.45
+  device: "cpu"
+  half: false
+  # Trained class map: {0: "AirPlane", 1: "Drone", 2: "Helicopter"}
+  # Strictly track and emit Drone (class ID 1) only.
+  target_classes: [1]
+  target_class_ids: []
+  # No Bird class exists in the current trained dataset
+  ignored_classes: []
+  cross_crop_nms_iou: 0.45
+
+motion_roi:
+  # Fast frame differencing reduces Pi 4 CPU overhead relative to MOG2
+  method: "absdiff"
+  downscale_factor: 0.25
+  blur_kernel: 5
+  min_contour_area: 12.0
+  max_contour_area: 25000.0
+  mog2_history: 200
+  mog2_var_threshold: 25.0
+  mog2_detect_shadows: false
+  absdiff_threshold: 18
+  morph_kernel: 3
+  morph_dilate_iterations: 2
+  crop_size: 320
+  merge_iou_threshold: 0.15
+  merge_padding_px: 24
+  sky_mask:
+    enabled: true
+    y_min_frac: 0.0
+    y_max_frac: 0.78
+    polygon: []
+
+tracker:
+  track_high_thresh: 0.30
+  track_low_thresh: 0.18
+  new_track_thresh: 0.30
+  match_iou_thresh: 0.20
+  low_match_iou_thresh: 0.12
+  max_age_frames: 15
+  # Temporal Confirmation FSM: confirm iff >= 4 hits in last 6 frames above confirm_conf_threshold
+  confirm_hits: 4
+  confirm_window: 6
+  confirm_conf_threshold: 0.30
+  sticky_confirmation: false
+
+# Default single-camera slot (used if running `single` mode with pi4.yaml)
+camera:
+  camera_id: "cam_center_csi"
+  source_type: "picamera2"
+  source: 0
+  backend: "auto"
+  width: 1280
+  height: 720
+  fps: 15.0
+  fourcc: "MJPG"
+  buffer_size: 1
+  loop_video: false
+  pace_video_to_fps: false
+  reconnect_delay_s: 1.0
+  center_azimuth_deg: 0.0
+  pitch_deg: 10.0
+  hfov_deg: 100.0
+  vfov_deg: null
+  calibration:
+    file: null
+    camera_matrix: null
+    dist_coeffs: null
+
+# Hybrid 3-camera deployment: 1 CSI ribbon camera (center) + 2 USB cameras (left & right)
+cameras:
+  - camera_id: "cam_left_usb"
+    source_type: "usb"
+    source: 0
+    backend: "v4l2"
+    width: 1280
+    height: 720
+    fps: 15.0
+    fourcc: "MJPG"
+    buffer_size: 1
+    loop_video: false
+    pace_video_to_fps: false
+    reconnect_delay_s: 1.0
+    center_azimuth_deg: -100.0
+    pitch_deg: 10.0
+    hfov_deg: 100.0
+    vfov_deg: null
+    calibration:
+      file: null
+      camera_matrix: null
+      dist_coeffs: null
+
+  - camera_id: "cam_center_csi"
+    source_type: "picamera2"
+    source: 0
+    backend: "auto"
+    width: 1280
+    height: 720
+    fps: 15.0
+    fourcc: "MJPG"
+    buffer_size: 1
+    loop_video: false
+    pace_video_to_fps: false
+    reconnect_delay_s: 1.0
+    center_azimuth_deg: 0.0
+    pitch_deg: 10.0
+    hfov_deg: 100.0
+    vfov_deg: null
+    calibration:
+      file: null
+      camera_matrix: null
+      dist_coeffs: null
+
+  - camera_id: "cam_right_usb"
+    source_type: "usb"
+    source: 2
+    backend: "v4l2"
+    width: 1280
+    height: 720
+    fps: 15.0
+    fourcc: "MJPG"
+    buffer_size: 1
+    loop_video: false
+    pace_video_to_fps: false
+    reconnect_delay_s: 1.0
+    center_azimuth_deg: 100.0
+    pitch_deg: 10.0
+    hfov_deg: 100.0
+    vfov_deg: null
+    calibration:
+      file: null
+      camera_matrix: null
+      dist_coeffs: null
+
+emitters:
+  stdout: true
+  emit_unconfirmed: false
+  udp:
+    enabled: false
+    host: "127.0.0.1"
+    port: 5005
+  serial:
+    enabled: false
+    port: null
+    baudrate: 115200
+    timeout_s: 0.1
+
+# Headless deployment on Raspberry Pi 4
+display: false

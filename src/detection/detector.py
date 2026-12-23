@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -107,18 +108,83 @@ def nms_xyxy(
 class DroneDetector:
     """Unified Ultralytics YOLO11 detector supporting full-frame and ROI-crop inference."""
 
-    def __init__(self, config: ModelConfig, model: Any | None = None) -> None:
+    def __init__(
+        self,
+        config: ModelConfig,
+        model: Any | None = None,
+        allow_non_drone_target: bool = False,
+    ) -> None:
         self.config = config
-        self.backend: ModelBackend = detect_backend(config.weights)
+        self.allow_non_drone_target = allow_non_drone_target
+        if config.backend != "auto":
+            self.backend: ModelBackend = config.backend  # type: ignore[assignment]
+        else:
+            self.backend = detect_backend(config.weights)
         self.device: str = self._resolve_device(config.device, self.backend)
         self._model: Any = model
         self._names: dict[int, str] = {}
         self._target_ids = set(config.target_class_ids)
-        self._target_names = {name.strip().lower() for name in config.target_classes}
+        self._target_names = {
+            str(name).strip().lower() for name in config.target_classes
+        }
         self._ignored_names = {name.strip().lower() for name in config.ignored_classes}
+
+        if config.threads is not None:
+            self._configure_threads(config.threads)
 
         if self._model is not None:
             self._names = self._extract_names(self._model)
+            self._validate_target_classes()
+
+    @staticmethod
+    def _configure_threads(threads: int) -> None:
+        os.environ.setdefault("OMP_NUM_THREADS", str(threads))
+        try:
+            import cv2
+
+            cv2.setNumThreads(threads)
+        except Exception:
+            pass
+        try:
+            import torch
+
+            torch.set_num_threads(threads)
+        except Exception:
+            pass
+        logger.info("Configured CPU inference thread count=%d", threads)
+
+    def _validate_target_classes(self) -> None:
+        """Warn if configured target classes do not match a 'drone' label in model.names."""
+        if self.allow_non_drone_target or not self._names:
+            return
+
+        for cid in sorted(self._target_ids):
+            cls_name = self._names.get(cid)
+            if cls_name is None:
+                logger.warning(
+                    "Target class ID %d does not exist in model.names=%s! "
+                    "Pass --target-class explicitly if this is intentional.",
+                    cid,
+                    self._names,
+                )
+            elif "drone" not in cls_name.lower():
+                logger.warning(
+                    "Target class ID %d maps to %r (does not contain 'drone') in model.names=%s! "
+                    "Check target_classes in config or pass --target-class for proxy testing.",
+                    cid,
+                    cls_name,
+                    self._names,
+                )
+
+        if not self._target_ids:
+            for tname in sorted(self._target_names):
+                if "drone" not in tname:
+                    logger.warning(
+                        "Target class name %r does not contain 'drone' (model.names=%s). "
+                        "Pass --target-class explicitly if this is intentional proxy testing.",
+                        tname,
+                        self._names,
+                    )
 
     @staticmethod
     def _resolve_device(requested: str, backend: ModelBackend) -> str:
@@ -163,6 +229,7 @@ class DroneDetector:
         self._names = self._extract_names(self._model)
         if self._names:
             logger.info("Loaded model classes: %s", self._names)
+        self._validate_target_classes()
 
     @property
     def class_names(self) -> dict[int, str]:

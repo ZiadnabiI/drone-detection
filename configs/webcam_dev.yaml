@@ -12,20 +12,21 @@ processing:
   max_rois_per_frame: 6
 
 model:
-  weights: "D:\\drone detection\\runs\\detect\\runs\\train\\drone_yolo114\\weights\\best.pt"
+  weights: "models/drone_yolo11n_v1.pt"
+  backend: "auto"
   # Match training resolution (960px) so small/distant drones retain detail
   imgsz: 960
-  # Lower raw floor for ByteTrack stage-2 persistence with the 5-epoch checkpoint
-  conf_threshold: 0.12
+  # Lower raw floor for ByteTrack stage-2 persistence
+  conf_threshold: 0.20
   iou_threshold: 0.45
   device: "auto"
   half: false
-  # Case-insensitive allow-list. Override via CLI `--target-class 0,1,2` to see all 3 classes.
-  target_classes:
-    - "drone"
+  # Trained class map: {0: "AirPlane", 1: "Drone", 2: "Helicopter"}
+  # Strictly track Drone (class ID 1). Override via CLI `--target-class 0,1,2` to debug all classes.
+  target_classes: [1]
   target_class_ids: []
-  ignored_classes:
-    - "bird"
+  # No Bird class exists in the current trained dataset
+  ignored_classes: []
   cross_crop_nms_iou: 0.45
 
 motion_roi:
